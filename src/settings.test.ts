@@ -220,6 +220,41 @@ describe("UDP transport", () => {
 		);
 	});
 
+	it("sends the release list, not the press list, when the button is released", async () => {
+		// This is the split onKeyDown / onKeyUp make: same destination and address,
+		// and whichever argument list that gesture owns.
+		const settings: OscSettings = {
+			IP: "127.0.0.1",
+			Port: port,
+			Name: "/btn",
+			Args: [{ type: "i", value: "1" }],
+			ReleaseArgs: [{ type: "i", value: "0" }],
+		};
+		const target = resolveTarget(settings);
+		const { address } = normaliseAddress(resolveAddress(settings));
+
+		const pressArrived = nextPacket();
+		await sender.send(build(settings), target.host, target.port);
+		const pressBytes = await pressArrived;
+
+		const releaseArgs = resolveReleaseArgs(settings);
+		expect(releaseArgs).toEqual([{ type: "i", value: "0" }]);
+		const releaseArrived = nextPacket();
+		await sender.send(
+			encodeMessage(
+				address,
+				releaseArgs.map((arg, index) => parseArg(arg, index)),
+			),
+			target.host,
+			target.port,
+		);
+		const releaseBytes = await releaseArrived;
+
+		expect(pressBytes.subarray(0, 12)).toEqual(releaseBytes.subarray(0, 12));
+		expect(pressBytes.readInt32BE(pressBytes.length - 4)).toBe(1);
+		expect(releaseBytes.readInt32BE(releaseBytes.length - 4)).toBe(0);
+	});
+
 	it("reuses one socket across many sends", async () => {
 		// Version 2 opened a socket per key press and never closed it. Sending a
 		// burst here would have leaked 50 handles.

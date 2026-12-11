@@ -4,9 +4,11 @@ import streamDeck, {
 	type DialAction,
 	type DialDownEvent,
 	type DialRotateEvent,
+	type DialUpEvent,
 	type DidReceiveSettingsEvent,
 	type KeyAction,
 	type KeyDownEvent,
+	type KeyUpEvent,
 	type SendToPluginEvent,
 	type WillAppearEvent,
 	type WillDisappearEvent,
@@ -27,6 +29,7 @@ import {
 	resolveArgs,
 	resolveDial,
 	resolveKeepAlive,
+	resolveReleaseArgs,
 	resolveTarget,
 	resolveWatch,
 	type OscSettings,
@@ -110,6 +113,21 @@ export class SendOscCommand extends SingletonAction<OscSettings> {
 		}
 	}
 
+	public override async onKeyUp(ev: KeyUpEvent<OscSettings>): Promise<void> {
+		const settings = ev.payload.settings;
+		const args = resolveReleaseArgs(settings);
+		if (args.length === 0) {
+			return;
+		}
+
+		const result = await this.#send(ev.action.id, settings, args);
+		if (result.ok) {
+			await ev.action.showOk();
+		} else {
+			await ev.action.showAlert();
+		}
+	}
+
 	// -----------------------------------------------------------------------
 	// Dials (Stream Deck +)
 	// -----------------------------------------------------------------------
@@ -163,6 +181,36 @@ export class SendOscCommand extends SingletonAction<OscSettings> {
 		}
 	}
 
+	public override async onDialUp(ev: DialUpEvent<OscSettings>): Promise<void> {
+		const settings = ev.payload.settings;
+		const args = resolveReleaseArgs(settings);
+		if (args.length === 0) {
+			return;
+		}
+
+		// A dial has no checkmark. Failure still shows an alert, matching a dial press.
+		const result = await this.#send(ev.action.id, settings, args);
+		if (!result.ok) {
+			await ev.action.showAlert();
+		}
+	}
+
+	/**
+	 * Sends the release argument list, or nothing when it is empty.
+	 *
+	 * An empty list is not an address-only message. Press can send a bare
+	 * address; release stays silent unless the user has configured at least one
+	 * argument, so existing buttons do not grow a second datagram.
+	 */
+	async #sendRelease(id: string, settings: OscSettings): Promise<{ ok: boolean; message: string }> {
+		const args = resolveReleaseArgs(settings);
+		if (args.length === 0) {
+			return { ok: true, message: "Nothing sent. Release arguments are empty." };
+		}
+
+		return this.#send(id, settings, args);
+	}
+
 	/** Substitutes the dial's value into the argument it drives, then sends. */
 	async #sendDialValue(id: string, settings: OscSettings, value: number): Promise<void> {
 		const range = resolveDial(settings);
@@ -186,12 +234,20 @@ export class SendOscCommand extends SingletonAction<OscSettings> {
 
 	public override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, OscSettings>): Promise<void> {
 		const payload = ev.payload;
-		if (typeof payload !== "object" || payload === null || !("event" in payload) || payload.event !== "test") {
+		if (typeof payload !== "object" || payload === null || !("event" in payload)) {
+			return;
+		}
+
+		const which = payload.event;
+		if (which !== "test" && which !== "testRelease") {
 			return;
 		}
 
 		const settings = await ev.action.getSettings();
-		const result = await this.#send(ev.action.id, settings, resolveArgs(settings));
+		const result =
+			which === "testRelease"
+				? await this.#sendRelease(ev.action.id, settings)
+				: await this.#send(ev.action.id, settings, resolveArgs(settings));
 
 		await streamDeck.ui.sendToPropertyInspector({ event: "testResult", ...result });
 	}

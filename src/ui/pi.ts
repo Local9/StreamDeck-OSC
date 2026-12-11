@@ -1,7 +1,7 @@
 import { normaliseAddress } from "../osc/address.js";
 import { checkValue, type OscArgSetting } from "../osc/types.js";
 import { carriesData, isOscTypeTag, OPTIONAL_TAGS, REQUIRED_TAGS, TAG_INFO, type OscTypeTag } from "../osc/tags.js";
-import { DEFAULT_ADDRESS, DEFAULT_IP, DEFAULT_PORT, resolveArgs, type OscSettings } from "../settings.js";
+import { DEFAULT_ADDRESS, DEFAULT_IP, DEFAULT_PORT, resolveArgs, resolveReleaseArgs, type OscSettings } from "../settings.js";
 
 /**
  * Property inspector for the Send OSC Command action.
@@ -72,10 +72,8 @@ const portInput = el<HTMLInputElement>("port");
 const addressInput = el<HTMLInputElement>("address");
 const addressErrorRow = el<HTMLElement>("address-error-row");
 const addressError = el<HTMLElement>("address-error");
-const argList = el<HTMLElement>("arg-list");
-const emptyNote = el<HTMLElement>("empty");
-const tagsLabel = el<HTMLElement>("tags");
 const resultLabel = el<HTMLElement>("result");
+const releaseResultLabel = el<HTMLElement>("release-result");
 
 // Dial, listener and keep-alive controls.
 const dialArg = el<HTMLSelectElement>("dial-arg");
@@ -146,49 +144,19 @@ function setEnabled(section: HTMLElement, enabled: boolean): void {
 	section.dataset["disabled"] = String(!enabled);
 }
 
-/**
- * Rebuilds the "dial drives" list from the current arguments.
- *
- * A dial has to turn *something*, and the only sensible somethings are the
- * numeric arguments already configured — so the list is derived rather than
- * entered by hand, and stays correct when arguments are added or reordered.
- */
-function renderDialTargets(): void {
-	const previous = settings.DialArgIndex;
-	dialArg.replaceChildren();
-	dialArg.appendChild(new Option("nothing — dial disabled", "-1"));
-
-	args.forEach((arg, index) => {
-		if (arg.type === "i" || arg.type === "f" || arg.type === "d" || arg.type === "h") {
-			dialArg.appendChild(new Option(`argument ${index + 1} (${TAG_INFO[arg.type].label})`, String(index)));
-		}
-	});
-
-	dialArg.value = String(typeof previous === "number" ? previous : -1);
-	if (dialArg.selectedIndex === -1) {
-		dialArg.value = "-1";
-	}
-}
-
 // ---------------------------------------------------------------------------
-// Argument list
+// Argument lists
 // ---------------------------------------------------------------------------
 
-/** The arguments currently being edited, derived from settings on load. */
-let args: OscArgSetting[] = [];
+type ArgEditor = {
+	/** The list as currently shown. The dial target menu reads the press editor. */
+	current(): OscArgSetting[];
+	/** Replaces the list without writing settings. Used when the inspector loads. */
+	load(next: OscArgSetting[]): void;
+};
 
-function commitArgs(): void {
-	// Writing `Args` is what migrates this button to the version 3 shape, and it
-	// happens here and nowhere else — that is, only when the user actually edits
-	// the arguments. Changing the address or port leaves legacy settings intact.
-	settings.Args = args.map((arg) => (carriesData(arg.type) ? { type: arg.type, value: arg.value ?? "" } : { type: arg.type }));
-	renderTags();
-	renderDialTargets();
-	persistSoon();
-}
-
-function renderTags(): void {
-	tagsLabel.textContent = `,${args.map((arg) => arg.type).join("")}`;
+function serialiseArgs(list: OscArgSetting[]): OscArgSetting[] {
+	return list.map((arg) => (carriesData(arg.type) ? { type: arg.type, value: arg.value ?? "" } : { type: arg.type }));
 }
 
 function buildTypeSelect(selected: OscTypeTag): HTMLSelectElement {
@@ -211,120 +179,217 @@ function buildTypeSelect(selected: OscTypeTag): HTMLSelectElement {
 	return select;
 }
 
-let dragFrom: number | null = null;
+/**
+ * One argument list: type menu, value, validation, and drag reorder.
+ *
+ * Press and release share this so the release list offers the same types and
+ * the same row behaviour. Each editor keeps its own drag index, and `commit`
+ * runs only when the user edits — `load` never writes settings.
+ */
+function createArgEditor(options: {
+	list: HTMLElement;
+	empty: HTMLElement;
+	tags: HTMLElement;
+	addButton: HTMLButtonElement;
+	/** Spoken in aria labels, for example "Press argument". */
+	label: string;
+	commit(next: OscArgSetting[]): void;
+}): ArgEditor {
+	let args: OscArgSetting[] = [];
+	let dragFrom: number | null = null;
 
-function renderArgs(): void {
-	argList.replaceChildren();
-	emptyNote.hidden = args.length > 0;
+	function renderTags(): void {
+		options.tags.textContent = `,${args.map((arg) => arg.type).join("")}`;
+	}
 
-	args.forEach((arg, index) => {
-		const row = document.createElement("div");
-		row.className = "arg";
-		row.draggable = true;
+	function commit(): void {
+		options.commit(serialiseArgs(args));
+		renderTags();
+	}
 
-		const handle = document.createElement("span");
-		handle.className = "handle";
-		handle.textContent = "⠿";
-		handle.title = "Drag to reorder";
+	function render(): void {
+		options.list.replaceChildren();
+		options.empty.hidden = args.length > 0;
 
-		const select = buildTypeSelect(arg.type);
-		select.setAttribute("aria-label", `Argument ${index + 1} type`);
-		select.addEventListener("change", () => {
-			const next = select.value;
-			if (!isOscTypeTag(next)) {
-				return;
-			}
-			args[index] = carriesData(next) ? { type: next, value: arg.value ?? "" } : { type: next };
-			commitArgs();
-			renderArgs();
-		});
+		args.forEach((arg, index) => {
+			const row = document.createElement("div");
+			row.className = "arg";
+			row.draggable = true;
 
-		const remove = document.createElement("button");
-		remove.type = "button";
-		remove.className = "remove";
-		remove.textContent = "×";
-		remove.title = "Remove this argument";
-		remove.setAttribute("aria-label", `Remove argument ${index + 1}`);
-		remove.addEventListener("click", () => {
-			args.splice(index, 1);
-			commitArgs();
-			renderArgs();
-		});
+			const handle = document.createElement("span");
+			handle.className = "handle";
+			handle.textContent = "⠿";
+			handle.title = "Drag to reorder";
 
-		row.append(handle, select);
-
-		if (carriesData(arg.type)) {
-			const value = document.createElement("input");
-			value.type = "text";
-			value.spellcheck = false;
-			value.autocomplete = "off";
-			value.value = arg.value ?? "";
-			value.placeholder = TAG_INFO[arg.type].hint ?? "";
-			value.setAttribute("aria-label", `Argument ${index + 1} value`);
-
-			const error = document.createElement("span");
-			error.className = "error";
-			error.hidden = true;
-
-			const validate = (): void => {
-				// The message is shown beneath the field. It is never written into
-				// the field itself — doing that destroys what the user typed, and
-				// version 2 then read the error text back as if it were a value.
-				const problem = checkValue(arg.type, value.value);
-				error.textContent = problem ?? "";
-				error.hidden = problem === null;
-			};
-
-			value.addEventListener("input", () => {
-				args[index] = { type: arg.type, value: value.value };
-				validate();
-				commitArgs();
+			const select = buildTypeSelect(arg.type);
+			select.setAttribute("aria-label", `${options.label} ${index + 1} type`);
+			select.addEventListener("change", () => {
+				const next = select.value;
+				if (!isOscTypeTag(next)) {
+					return;
+				}
+				args[index] = carriesData(next) ? { type: next, value: arg.value ?? "" } : { type: next };
+				commit();
+				render();
 			});
 
-			row.append(value, remove, error);
-			validate();
-		} else {
-			const note = document.createElement("span");
-			note.className = "note";
-			note.textContent = "no value";
-			row.append(note, remove);
-		}
+			const remove = document.createElement("button");
+			remove.type = "button";
+			remove.className = "remove";
+			remove.textContent = "×";
+			remove.title = "Remove this argument";
+			remove.setAttribute("aria-label", `Remove ${options.label.toLowerCase()} ${index + 1}`);
+			remove.addEventListener("click", () => {
+				args.splice(index, 1);
+				commit();
+				render();
+			});
 
-		row.addEventListener("dragstart", () => {
-			dragFrom = index;
-			row.classList.add("dragging");
-		});
+			row.append(handle, select);
 
-		row.addEventListener("dragend", () => {
-			dragFrom = null;
-			row.classList.remove("dragging");
-			argList.querySelectorAll(".drop-target").forEach((node) => node.classList.remove("drop-target"));
-		});
+			if (carriesData(arg.type)) {
+				const value = document.createElement("input");
+				value.type = "text";
+				value.spellcheck = false;
+				value.autocomplete = "off";
+				value.value = arg.value ?? "";
+				value.placeholder = TAG_INFO[arg.type].hint ?? "";
+				value.setAttribute("aria-label", `${options.label} ${index + 1} value`);
 
-		row.addEventListener("dragover", (event) => {
-			event.preventDefault();
-			row.classList.add("drop-target");
-		});
+				const error = document.createElement("span");
+				error.className = "error";
+				error.hidden = true;
 
-		row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
+				const validate = (): void => {
+					// The message is shown beneath the field. It is never written into
+					// the field itself — doing that destroys what the user typed, and
+					// version 2 then read the error text back as if it were a value.
+					const problem = checkValue(arg.type, value.value);
+					error.textContent = problem ?? "";
+					error.hidden = problem === null;
+				};
 
-		row.addEventListener("drop", (event) => {
-			event.preventDefault();
-			if (dragFrom === null || dragFrom === index) {
-				return;
+				value.addEventListener("input", () => {
+					args[index] = { type: arg.type, value: value.value };
+					validate();
+					commit();
+				});
+
+				row.append(value, remove, error);
+				validate();
+			} else {
+				const note = document.createElement("span");
+				note.className = "note";
+				note.textContent = "no value";
+				row.append(note, remove);
 			}
-			const [moved] = args.splice(dragFrom, 1);
-			if (moved !== undefined) {
-				args.splice(index, 0, moved);
-				commitArgs();
-				renderArgs();
-			}
+
+			row.addEventListener("dragstart", () => {
+				dragFrom = index;
+				row.classList.add("dragging");
+			});
+
+			row.addEventListener("dragend", () => {
+				dragFrom = null;
+				row.classList.remove("dragging");
+				options.list.querySelectorAll(".drop-target").forEach((node) => node.classList.remove("drop-target"));
+			});
+
+			row.addEventListener("dragover", (event) => {
+				event.preventDefault();
+				row.classList.add("drop-target");
+			});
+
+			row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
+
+			row.addEventListener("drop", (event) => {
+				event.preventDefault();
+				if (dragFrom === null || dragFrom === index) {
+					return;
+				}
+				const [moved] = args.splice(dragFrom, 1);
+				if (moved !== undefined) {
+					args.splice(index, 0, moved);
+					commit();
+					render();
+				}
+			});
+
+			options.list.appendChild(row);
 		});
 
-		argList.appendChild(row);
+		renderTags();
+	}
+
+	options.addButton.addEventListener("click", () => {
+		args.push({ type: "f", value: "" });
+		commit();
+		render();
+		(options.list.lastElementChild?.querySelector("input") as HTMLInputElement | null)?.focus();
 	});
 
-	renderTags();
+	return {
+		current: () => args,
+		load(next) {
+			args = next.map((arg) => ({ ...arg }));
+			render();
+		},
+	};
+}
+
+const pressEditor = createArgEditor({
+	list: el("arg-list"),
+	empty: el("empty"),
+	tags: el("tags"),
+	addButton: el("add"),
+	label: "Press argument",
+	commit(next) {
+		// Writing `Args` is what migrates this button to the version 3 shape, and it
+		// happens here and nowhere else — that is, only when the user actually edits
+		// the press arguments. Changing the address or port leaves legacy settings intact.
+		settings.Args = next;
+		renderDialTargets();
+		persistSoon();
+	},
+});
+
+const releaseEditor = createArgEditor({
+	list: el("release-arg-list"),
+	empty: el("release-empty"),
+	tags: el("release-tags"),
+	addButton: el("release-add"),
+	label: "Release argument",
+	commit(next) {
+		// Same rule as press: the key is written only once the user edits this
+		// list, so opening the inspector does not rewrite the profile.
+		settings.ReleaseArgs = next;
+		persistSoon();
+	},
+});
+
+/**
+ * Rebuilds the "dial drives" list from the press arguments.
+ *
+ * A dial has to turn *something*, and the only sensible somethings are the
+ * numeric press arguments already configured — so the list is derived rather
+ * than entered by hand, and stays correct when those arguments are added or
+ * reordered. Release arguments are a separate message and are not driven.
+ */
+function renderDialTargets(): void {
+	const previous = settings.DialArgIndex;
+	dialArg.replaceChildren();
+	dialArg.appendChild(new Option("nothing — dial disabled", "-1"));
+
+	pressEditor.current().forEach((arg, index) => {
+		if (arg.type === "i" || arg.type === "f" || arg.type === "d" || arg.type === "h") {
+			dialArg.appendChild(new Option(`argument ${index + 1} (${TAG_INFO[arg.type].label})`, String(index)));
+		}
+	});
+
+	dialArg.value = String(typeof previous === "number" ? previous : -1);
+	if (dialArg.selectedIndex === -1) {
+		dialArg.value = "-1";
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -361,21 +426,21 @@ addressInput.addEventListener("input", () => {
 	persistSoon();
 });
 
-el<HTMLButtonElement>("add").addEventListener("click", () => {
-	args.push({ type: "f", value: "" });
-	commitArgs();
-	renderArgs();
-	(argList.lastElementChild?.querySelector("input") as HTMLInputElement | null)?.focus();
-});
+/** Which result line the in-flight test should write into. */
+let activeResult = resultLabel;
 
-el<HTMLButtonElement>("test").addEventListener("click", () => {
-	resultLabel.textContent = "Sending…";
-	resultLabel.className = "result";
+function sendTest(event: "test" | "testRelease", label: HTMLElement): void {
+	activeResult = label;
+	label.textContent = "Sending…";
+	label.className = "result";
 	window.clearTimeout(persistTimer);
 	persist();
 	// Give Stream Deck a moment to store the settings the plugin will read back.
-	window.setTimeout(() => sendToPlugin({ event: "test" }), 120);
-});
+	window.setTimeout(() => sendToPlugin({ event }), 120);
+}
+
+el<HTMLButtonElement>("test").addEventListener("click", () => sendTest("test", resultLabel));
+el<HTMLButtonElement>("release-test").addEventListener("click", () => sendTest("testRelease", releaseResultLabel));
 
 // ---------------------------------------------------------------------------
 // Loading
@@ -407,12 +472,13 @@ function load(incoming: OscSettings): void {
 	);
 	addressInput.value = typeof settings.Name === "string" ? settings.Name : DEFAULT_ADDRESS;
 
-	// Projects the version 2 checkbox fields onto the argument list when this
-	// button has never been edited with version 3.
-	args = resolveArgs(settings).map((arg) => ({ ...arg }));
+	// Projects the version 2 checkbox fields onto the press list when this
+	// button has never been edited with version 3. Release stays empty until
+	// the user adds one, and neither load writes settings.
+	pressEditor.load(resolveArgs(settings));
+	releaseEditor.load(resolveReleaseArgs(settings));
 
 	validateAddress();
-	renderArgs();
 	renderDialTargets();
 }
 
@@ -547,8 +613,8 @@ window.connectElgatoStreamDeckSocket = (port, uuid, registerEvent, _info, action
 
 		if (message.event === "sendToPropertyInspector" && message.payload?.["event"] === "testResult") {
 			const ok = message.payload["ok"] === true;
-			resultLabel.textContent = String(message.payload["message"] ?? "");
-			resultLabel.className = ok ? "result ok" : "result bad";
+			activeResult.textContent = String(message.payload["message"] ?? "");
+			activeResult.className = ok ? "result ok" : "result bad";
 		}
 	});
 

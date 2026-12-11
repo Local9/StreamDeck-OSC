@@ -10,17 +10,27 @@ import { isOscTypeTag, type OscArgSetting } from "./osc/types.js";
  * the user's profile, so renaming them would orphan every existing button's
  * configuration. They stay as they are.
  *
- * `Args` is the only addition. When it is absent the legacy fields are used,
- * which is what makes an upgrade invisible to someone who never opens the
- * property inspector.
+ * `Args` is the version 3 press list. When it is absent the legacy fields are
+ * used, which is what makes an upgrade invisible to someone who never opens
+ * the property inspector. `ReleaseArgs` is separate and never participates in
+ * that fallback: missing it means the button sends nothing on release.
  */
 export type OscSettings = {
 	IP?: string;
 	Port?: number | string;
 	Name?: string;
 
-	/** Version 3: ordered argument list. Absent on settings written by version 2. */
+	/** Version 3: ordered argument list sent on press. Absent on settings written by version 2. */
 	Args?: OscArgSetting[];
+
+	/**
+	 * Arguments sent when the key or dial is released.
+	 *
+	 * Absent or empty means nothing is sent on release, so a button configured
+	 * before this field existed keeps sending only on press. Unlike `Args`, an
+	 * empty list is not an address-only message.
+	 */
+	ReleaseArgs?: OscArgSetting[];
 
 	/** Version 3.1: dial behaviour, when placed on a Stream Deck + encoder. */
 	DialMin?: number;
@@ -92,7 +102,29 @@ export function resolveAddress(settings: OscSettings): string {
 }
 
 /**
- * Produces the argument list for a set of settings.
+ * Keeps only entries that look like a persisted argument.
+ *
+ * An unknown type is dropped rather than thrown: a future plugin version may
+ * write a tag this one does not know, and one bad entry should not stop the
+ * rest of the message.
+ */
+function readArgList(value: unknown): OscArgSetting[] {
+	if (!Array.isArray(value)) {
+		return [];
+	}
+
+	return value.filter((arg): arg is OscArgSetting => {
+		return (
+			arg !== null &&
+			typeof arg === "object" &&
+			"type" in arg &&
+			isOscTypeTag(String((arg as { type: unknown }).type))
+		);
+	});
+}
+
+/**
+ * Produces the argument list sent when the key or dial is pressed.
  *
  * When `Args` is present it wins. Otherwise the version 2 checkbox fields are
  * projected onto the same shape, in the order the old C# `BuildOscArguments`
@@ -106,14 +138,7 @@ export function resolveAddress(settings: OscSettings): string {
  */
 export function resolveArgs(settings: OscSettings): OscArgSetting[] {
 	if (Array.isArray(settings.Args)) {
-		return (settings.Args as unknown[]).filter((arg): arg is OscArgSetting => {
-			return (
-				arg !== null &&
-				typeof arg === "object" &&
-				"type" in arg &&
-				isOscTypeTag(String((arg as { type: unknown }).type))
-			);
-		});
+		return readArgList(settings.Args);
 	}
 
 	const args: OscArgSetting[] = [];
@@ -134,6 +159,17 @@ export function resolveArgs(settings: OscSettings): OscArgSetting[] {
 	}
 
 	return args;
+}
+
+/**
+ * Produces the argument list sent when the key or dial is released.
+ *
+ * Absent and empty are the same outcome: nothing is sent. `ReleaseArgs` is not
+ * part of the version 2 projection, so a button that has never had a release
+ * list configured stays press-only even after `Args` itself is migrated.
+ */
+export function resolveReleaseArgs(settings: OscSettings): OscArgSetting[] {
+	return readArgList(settings.ReleaseArgs);
 }
 
 /** True when these settings still use the version 2 shape. */

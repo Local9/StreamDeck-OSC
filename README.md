@@ -34,9 +34,9 @@ Inside the Release folder you'll find the precompiled plugin. Download and open 
 
 Enter the IP and port of your OSC device if they differ from the defaults (to change those, see the appsettings.json section below), then the address you want to send to — something like `/hardwareInput/1/volume`, depending on your system.
 
-Then add as many arguments as the message needs. Drag the handle to reorder them. The type tag string is shown above the list as you build it, so `,ifs` means an integer, then a float, then a string — handy for checking against your device's documentation.
+Then add as many arguments as the message needs. The first list is sent when the key is pressed. **Release arguments**, underneath, are sent to the same address when the key is released — same types, same reordering. Leave that list empty and nothing goes out on release, so a button you already configured keeps sending only on press. Drag the handle to reorder either list. The type tag string is shown above each list as you build it, so `,ifs` means an integer, then a float, then a string — handy for checking against your device's documentation.
 
-Hit **Send test** to fire the message without leaving the settings panel.
+Hit **Send test** under a list to fire that message without leaving the settings panel. A release message needs at least one argument; an empty release list is not a bare address.
 
 ### Argument types
 
@@ -66,7 +66,7 @@ If a message seems to do nothing, try expressing it with the four required types
 
 ### Stream Deck + dials
 
-Drop the action onto a dial and rotating it sends a value. Set which argument the dial drives, the range it moves through, and how much one tick is worth. Pressing the dial either jumps to a value you nominate — good for "back to unity" — or just sends the message as configured, if you leave that box empty.
+Drop the action onto a dial and rotating it sends a value. Set which argument the dial drives, the range it moves through, and how much one tick is worth. The dial drives a press argument. Pressing the dial either jumps to a value you nominate — good for "back to unity" — or just sends the press message as configured, if you leave that box empty. Releasing it sends the release arguments, when that list is not empty.
 
 Rotation is deliberately coalesced. A dial produces ticks much faster than any receiver wants datagrams, so the display follows your hand exactly while the message goes out at most every 40 ms.
 

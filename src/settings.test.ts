@@ -5,7 +5,7 @@ import { UdpSender } from "./net/udp.js";
 import { normaliseAddress } from "./osc/address.js";
 import { encodeMessage } from "./osc/encode.js";
 import { parseArg } from "./osc/types.js";
-import { isLegacy, migrate, resolveAddress, resolveArgs, resolveTarget, type OscSettings } from "./settings.js";
+import { isLegacy, migrate, resolveAddress, resolveArgs, resolveReleaseArgs, resolveTarget, type OscSettings } from "./settings.js";
 
 function hex(text: string): Buffer {
 	return Buffer.from(text.replace(/\s+/g, ""), "hex");
@@ -145,6 +145,36 @@ describe("migration", () => {
 	it("discards argument entries with an unknown type rather than throwing", () => {
 		const settings = { Name: "/x", Args: [{ type: "i", value: "1" }, { type: "zzz" }, null] } as unknown as OscSettings;
 		expect(resolveArgs(settings)).toEqual([{ type: "i", value: "1" }]);
+	});
+});
+
+describe("release arguments", () => {
+	it("is empty when the list was never configured", () => {
+		expect(resolveReleaseArgs({ Name: "/x", Args: [{ type: "i", value: "1" }] })).toEqual([]);
+		expect(resolveReleaseArgs({ ReleaseArgs: [] })).toEqual([]);
+	});
+
+	it("returns a stored list unchanged", () => {
+		const settings: OscSettings = { ReleaseArgs: [{ type: "f", value: "0.5" }, { type: "T" }] };
+		expect(resolveReleaseArgs(settings)).toEqual(settings.ReleaseArgs);
+	});
+
+	it("discards argument entries with an unknown type rather than throwing", () => {
+		const settings = { ReleaseArgs: [{ type: "i", value: "1" }, { type: "zzz" }, null] } as unknown as OscSettings;
+		expect(resolveReleaseArgs(settings)).toEqual([{ type: "i", value: "1" }]);
+	});
+
+	it("leaves press on the version 2 fields when only a release list has been added", () => {
+		const settings: OscSettings = {
+			Name: "/x",
+			SendInt: true,
+			IntValue: 3,
+			ReleaseArgs: [{ type: "f", value: "1" }],
+		};
+
+		expect(isLegacy(settings)).toBe(true);
+		expect(resolveArgs(settings)).toEqual([{ type: "i", value: "3" }]);
+		expect(resolveReleaseArgs(settings)).toEqual([{ type: "f", value: "1" }]);
 	});
 });
 
